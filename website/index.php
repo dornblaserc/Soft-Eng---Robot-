@@ -5,7 +5,7 @@ $pageTitle = 'Home - Etown Robotic Delivery Systems';
 include __DIR__ . '/Classes/header.php';
 
 // Media files go in website/media/ (the page works without them)
-$robotPhoto = 'media/robot.jpg';
+$robotPhoto = 'media/robot.jpeg';
 $robotVideo = 'media/robot-demo.mp4';
 $hasPhoto   = file_exists(__DIR__ . '/' . $robotPhoto);
 $hasVideo   = file_exists(__DIR__ . '/' . $robotVideo);

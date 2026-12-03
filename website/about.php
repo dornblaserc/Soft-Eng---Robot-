@@ -43,7 +43,7 @@ $team = [
     ],
 ];
 
-$photoDir = 'headshots/';
+$photoDir = 'media/';
 ?>
 
 <link rel="stylesheet" href="Styles/order.css?v=1">
