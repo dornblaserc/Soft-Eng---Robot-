@@ -35,6 +35,13 @@ roslaunch limo_bringup limo_start.launch pub_odom_tf:=false
 - `rosnode list` shows running nodes.
 - `rostopic echo /cmd_vel` shows whether commands are arriving for debugging
 
+### IMPORTANT NOTE
+
+In our robot_base.py file where all of our LIMO movement code is for our main robot.py file, we have modified this line:
+```
+self.set_velocity(linear_x=speed, angular_z=-0.01)
+```
+That is inside both our drive_forward and drive_backward functions in robot_base we modified the angular_z parameter. The physical robot turns left a bit when driving forward so the -0.01 here counters that. The negative means the robot turns right. It also turns when driving backwards so we modified the same line in the drive_backward function but with a positive number to counter that turning so it drives straight.
 
 ## Elephant Robotics 280 M5 arm (Python `pymycobot`)
 
