@@ -29,12 +29,16 @@ class LimoBase:
         rate_hz=20,
         forward_angular_trim=0.0,
         backward_angular_trim=0.0,
+        heading_kp=1.0,
+        max_heading_corr=0.3,
         max_linear=0.5,
         max_angular=1.5,
     ):
         self.rate_hz = rate_hz
         self.forward_angular_trim = float(forward_angular_trim)
         self.backward_angular_trim = float(backward_angular_trim)
+        self.heading_kp = float(heading_kp)
+        self.max_heading_corr = abs(float(max_heading_corr))
         self.max_linear = abs(max_linear)
         self.max_angular = abs(max_angular)
         self._odom = None  # (x, y, yaw, timestamp)
@@ -67,10 +71,9 @@ class LimoBase:
             return None
         return odom[:3]
 
-    def set_velocity(self, linear_x=0.0, angular_z=0.0, linear_y=0.0):
+    def set_velocity(self, linear_x=0.0, angular_z=0.0):
         msg = Twist()
         msg.linear.x = _clamp(linear_x, self.max_linear)
-        msg.linear.y = _clamp(linear_y, self.max_linear)
         msg.angular.z = _clamp(angular_z, self.max_angular)
         try:
             self.cmd_pub.publish(msg)
@@ -110,6 +113,8 @@ class LimoBase:
                     break
 
                 elapsed = time.monotonic() - t0
+                angular_z = trim
+
                 if start:
                     curr = self.get_pose()
                     if curr:
@@ -119,13 +124,15 @@ class LimoBase:
                         if direction * proj >= target:
                             done = True
                             break
+                        yaw_error = _norm_angle(curr[2] - start[2])
+                        angular_z += _clamp(-self.heading_kp * yaw_error, self.max_heading_corr)
                     if elapsed >= timeout:
                         break
                 elif elapsed >= timeout:
                     done = True
                     break
 
-                self.set_velocity(direction * speed, trim)
+                self.set_velocity(direction * speed, angular_z)
                 rate.sleep()
         finally:
             self.stop()
@@ -141,6 +148,51 @@ class LimoBase:
         if distance == 0:
             return False
         return self.drive(-abs(distance), speed, use_odom, stop_condition)
+
+    def turn(self, angle_deg, speed=0.5, use_odom=True, stop_condition=None):
+        if angle_deg == 0 or speed <= 0:
+            return False
+
+        direction = 1.0 if angle_deg > 0 else -1.0
+        target = math.radians(abs(angle_deg))
+        wz = min(abs(speed), self.max_angular)
+
+        start = self.get_pose() if use_odom else None
+        est = target / wz
+        timeout = (est * 1.5 + 0.5) if start else est
+
+        prev_yaw = start[2] if start else 0.0
+        turned = 0.0
+        t0 = time.monotonic()
+        rate = rospy.Rate(self.rate_hz)
+        done = False
+
+        try:
+            while not rospy.is_shutdown():
+                if stop_condition and stop_condition():
+                    break
+
+                elapsed = time.monotonic() - t0
+                if start:
+                    curr = self.get_pose()
+                    if curr:
+                        turned += direction * _norm_angle(curr[2] - prev_yaw)
+                        prev_yaw = curr[2]
+                        if turned >= target:
+                            done = True
+                            break
+                    if elapsed >= timeout:
+                        break
+                elif elapsed >= timeout:
+                    done = True
+                    break
+
+                self.set_velocity(angular_z=direction * wz)
+                rate.sleep()
+        finally:
+            self.stop()
+
+        return done
 
     def drive_arc(self, linear_x, angular_z, duration, stop_condition=None):
         if duration <= 0:
