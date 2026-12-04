@@ -37,34 +37,40 @@ mc = MyCobot280("/dev/ttyACM0",115200)
 # ---------------------------------------------------------------------------
 # Hardware placeholders: replace the prints with real movement code later
 # ---------------------------------------------------------------------------
-def drive_to_box1():   
+def drive_to_box1(speed=0.1, use_odom=True, stop_condition=None, ramp=True):   
     print("    [robot] driving to box1")
     mc.send_angles([0,0,0,0,0,0,], 50)
     time.sleep(2)
-    base.drive_forward(.68)
+    if not base.drive_forward(.68, speed=speed, use_odom=use_odom, stop_condition=stop_condition, ramp=ramp):
+        return
     arm_pick_left()
-    base.drive_backward(.68)
+    if not base.drive_backward(.68, speed=speed, use_odom=use_odom, stop_condition=stop_condition, ramp=ramp):
+        return
     dropoff()
 
 
-def drive_to_box2():
+def drive_to_box2(speed=0.1, use_odom=True, stop_condition=None, ramp=True):
     print("    [robot] driving to box2")
     mc.send_angles([0,0,0,0,0,0,], 50)
     time.sleep(2)
-    base.drive_forward(1.15)
+    if not base.drive_forward(1.15, speed=speed, use_odom=use_odom, stop_condition=stop_condition, ramp=ramp):
+        return
     arm_pick_right()
-    base.drive_backward(1.15)
+    if not base.drive_backward(1.15, speed=speed, use_odom=use_odom, stop_condition=stop_condition, ramp=ramp):
+        return
     dropoff()
 
-def drive_to_box3():
+
+def drive_to_box3(speed=0.1, use_odom=True, stop_condition=None, ramp=True):
     print("    [robot] driving to box3")
     mc.send_angles([0,0,0,0,0,0,], 50)
     time.sleep(2)
-    base.drive_forward(1.90)
+    if not base.drive_forward(1.90, speed=speed, use_odom=use_odom, stop_condition=stop_condition, ramp=ramp):
+        return
     arm_pick_left()
-    base.drive_backward(1.90)
+    if not base.drive_backward(1.90, speed=speed, use_odom=use_odom, stop_condition=stop_condition, ramp=ramp):
+        return
     dropoff()
-
 
 def arm_pick_right():
     print("    [robot] arm: picking up item")
