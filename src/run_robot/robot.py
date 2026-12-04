@@ -25,10 +25,9 @@ from robot_config import API, API_KEY, POLL_SECONDS
 from robot_base import LimoBase
 from armFunctions import grabRight, grabLeft, placeInBox 
 
-
 rospy.init_node("limo_pickup_sequence", anonymous=True)
 
-base = LimoBase()
+base = LimoBase(forward_angular_trim=0.0, backward_angular_trim=0.0)
 
 HEADERS = {"X-API-Key": API_KEY}
 TIMEOUT = 10  # seconds

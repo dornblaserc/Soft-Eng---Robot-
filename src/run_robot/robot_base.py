@@ -27,12 +27,14 @@ class LimoBase:
         cmd_topic="/cmd_vel",
         odom_topic="/odom",
         rate_hz=20,
-        angular_trim=-0.01,
+        forward_angular_trim=0.0,
+        backward_angular_trim=0.0,
         max_linear=0.5,
         max_angular=1.5,
     ):
         self.rate_hz = rate_hz
-        self.angular_trim = angular_trim
+        self.forward_angular_trim = float(forward_angular_trim)
+        self.backward_angular_trim = float(backward_angular_trim)
         self.max_linear = abs(max_linear)
         self.max_angular = abs(max_angular)
         self._odom = None  # (x, y, yaw, timestamp)
@@ -90,6 +92,7 @@ class LimoBase:
             return False
 
         direction = 1.0 if distance > 0 else -1.0
+        trim = self.forward_angular_trim if distance > 0 else self.backward_angular_trim
         target = abs(distance)
         speed = min(abs(speed), self.max_linear)
 
@@ -122,7 +125,7 @@ class LimoBase:
                     done = True
                     break
 
-                self.set_velocity(direction * speed, direction * self.angular_trim)
+                self.set_velocity(direction * speed, trim)
                 rate.sleep()
         finally:
             self.stop()
@@ -138,95 +141,6 @@ class LimoBase:
         if distance == 0:
             return False
         return self.drive(-abs(distance), speed, use_odom, stop_condition)
-
-    def strafe(self, distance, speed=0.1, use_odom=True, stop_condition=None):
-        if distance == 0 or speed <= 0:
-            return False
-
-        direction = 1.0 if distance > 0 else -1.0
-        target = abs(distance)
-        speed = min(abs(speed), self.max_linear)
-
-        start = self.get_pose() if use_odom else None
-        est = target / speed
-        timeout = (est * 1.5 + 0.5) if start else est
-
-        t0 = time.monotonic()
-        rate = rospy.Rate(self.rate_hz)
-        done = False
-
-        try:
-            while not rospy.is_shutdown():
-                if stop_condition and stop_condition():
-                    break
-
-                elapsed = time.monotonic() - t0
-                if start:
-                    curr = self.get_pose()
-                    if curr:
-                        dx = curr[0] - start[0]
-                        dy = curr[1] - start[1]
-                        proj = -dx * math.sin(start[2]) + dy * math.cos(start[2])
-                        if direction * proj >= target:
-                            done = True
-                            break
-                    if elapsed >= timeout:
-                        break
-                elif elapsed >= timeout:
-                    done = True
-                    break
-
-                self.set_velocity(linear_y=direction * speed)
-                rate.sleep()
-        finally:
-            self.stop()
-
-        return done
-
-    def turn(self, angle_deg, speed=0.5, use_odom=True, stop_condition=None):
-        if angle_deg == 0 or speed <= 0:
-            return False
-
-        direction = 1.0 if angle_deg > 0 else -1.0
-        target = math.radians(abs(angle_deg))
-        wz = min(abs(speed), self.max_angular)
-
-        start = self.get_pose() if use_odom else None
-        est = target / wz
-        timeout = (est * 1.5 + 0.5) if start else est
-
-        prev_yaw = start[2] if start else 0.0
-        turned = 0.0
-        t0 = time.monotonic()
-        rate = rospy.Rate(self.rate_hz)
-        done = False
-
-        try:
-            while not rospy.is_shutdown():
-                if stop_condition and stop_condition():
-                    break
-
-                elapsed = time.monotonic() - t0
-                if start:
-                    curr = self.get_pose()
-                    if curr:
-                        turned += direction * _norm_angle(curr[2] - prev_yaw)
-                        prev_yaw = curr[2]
-                        if turned >= target:
-                            done = True
-                            break
-                    if elapsed >= timeout:
-                        break
-                elif elapsed >= timeout:
-                    done = True
-                    break
-
-                self.set_velocity(angular_z=direction * wz)
-                rate.sleep()
-        finally:
-            self.stop()
-
-        return done
 
     def drive_arc(self, linear_x, angular_z, duration, stop_condition=None):
         if duration <= 0:
