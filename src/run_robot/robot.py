@@ -27,7 +27,7 @@ from armFunctions import grabRight, grabLeft, placeInBox
 
 rospy.init_node("limo_pickup_sequence", anonymous=True)
 
-base = LimoBase(forward_angular_trim=0.0, backward_angular_trim=0.0)
+base = LimoBase()
 
 HEADERS = {"X-API-Key": API_KEY}
 TIMEOUT = 10  # seconds
@@ -36,37 +36,46 @@ mc = MyCobot280("/dev/ttyACM0",115200)
 # ---------------------------------------------------------------------------
 # Hardware placeholders: replace the prints with real movement code later
 # ---------------------------------------------------------------------------
-def drive_to_box1(distance=0.68, speed=0.1, use_odom=True, stop_condition=None):
+def drive_to_box1(distance=0.68, angle=0.0, speed=0.1, stop_condition=None):
     print("    [robot] driving to box1")
     mc.send_angles([0, 0, 0, 0, 0, 0], 50)
     time.sleep(2)
-    if not base.drive_forward(distance, speed, use_odom, stop_condition):
+    origin_yaw = base.get_yaw()
+    if not base.go_to(distance, angle, speed, stop_condition=stop_condition):
         return
     arm_pick_left()
-    if not base.drive_backward(distance, speed, use_odom, stop_condition):
+    if not base.drive_backward(distance, speed, target_yaw=base.last_line_yaw, stop_condition=stop_condition):
         return
+    if angle != 0.0 and origin_yaw is not None:
+        base.turn_to_yaw(origin_yaw)
     dropoff()
 
-def drive_to_box2(distance=1.15, speed=0.1, use_odom=True, stop_condition=None):
+def drive_to_box2(distance=1.15, angle=0.0, speed=0.1, stop_condition=None):
     print("    [robot] driving to box2")
     mc.send_angles([0, 0, 0, 0, 0, 0], 50)
     time.sleep(2)
-    if not base.drive_forward(distance, speed, use_odom, stop_condition):
+    origin_yaw = base.get_yaw()
+    if not base.go_to(distance, angle, speed, stop_condition=stop_condition):
         return
     arm_pick_right()
-    if not base.drive_backward(distance, speed, use_odom, stop_condition):
+    if not base.drive_backward(distance, speed, target_yaw=base.last_line_yaw, stop_condition=stop_condition):
         return
+    if angle != 0.0 and origin_yaw is not None:
+        base.turn_to_yaw(origin_yaw)
     dropoff()
 
-def drive_to_box3(distance=1.90, speed=0.1, use_odom=True, stop_condition=None):
+def drive_to_box3(distance=1.90, angle=0.0, speed=0.1, stop_condition=None):
     print("    [robot] driving to box3")
     mc.send_angles([0, 0, 0, 0, 0, 0], 50)
     time.sleep(2)
-    if not base.drive_forward(distance, speed, use_odom, stop_condition):
+    origin_yaw = base.get_yaw()
+    if not base.go_to(distance, angle, speed, stop_condition=stop_condition):
         return
     arm_pick_left()
-    if not base.drive_backward(distance, speed, use_odom, stop_condition):
+    if not base.drive_backward(distance, speed, target_yaw=base.last_line_yaw, stop_condition=stop_condition):
         return
+    if angle != 0.0 and origin_yaw is not None:
+        base.turn_to_yaw(origin_yaw)
     dropoff()
     
 def arm_pick_right():
