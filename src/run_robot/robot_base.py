@@ -1,4 +1,5 @@
 import math
+import threading
 import time
 
 import rospy
@@ -48,9 +49,15 @@ class LimoBase:
         self.max_linear = abs(max_linear)
         self.max_angular = abs(max_angular)
 
-        self._odom = None       # (x, y, yaw, timestamp)
-        self._imu_yaw = None    # float (rad)
-        self._imu_t = None      # timestamp
+        self._lock = threading.Lock()
+        self._odom = None           # (raw_x, raw_y, raw_yaw, timestamp)
+        self._prev_raw_odom = None  # (raw_x, raw_y, raw_yaw)
+        self._imu_yaw = None        # float (rad)
+        self._imu_t = None          # timestamp
+
+        self.x = 0.0
+        self.y = 0.0
+        self._origin_yaw = None
         self.last_line_yaw = None
 
         self.cmd_pub = rospy.Publisher(cmd_topic, Twist, queue_size=1)
@@ -74,6 +81,8 @@ class LimoBase:
         if self._odom is None:
             rospy.logwarn("LimoBase: /odom not received; falling back to timed distance.")
 
+        self.reset_origin()
+
     def __enter__(self):
         return self
 
@@ -81,35 +90,81 @@ class LimoBase:
         self.stop()
         return False
 
-    def _odom_cb(self, msg):
-        p = msg.pose.pose.position
-        yaw = _quat_to_yaw(msg.pose.pose.orientation)
-        self._odom = (p.x, p.y, yaw, time.monotonic())
-
     def _imu_cb(self, msg):
         now = time.monotonic()
         q = msg.orientation
         norm_sq = q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z
-        if msg.orientation_covariance[0] >= 0.0 and norm_sq > 1e-6:
-            yaw = _quat_to_yaw(q)
-        else:
-            dt = (now - self._imu_t) if self._imu_t is not None else 0.0
-            yaw = _norm_angle((self._imu_yaw or 0.0) + msg.angular_velocity.z * dt)
-        self._imu_yaw = yaw
-        self._imu_t = now
+        with self._lock:
+            if msg.orientation_covariance[0] >= 0.0 and norm_sq > 1e-6:
+                yaw = _quat_to_yaw(q)
+            else:
+                dt = (now - self._imu_t) if self._imu_t is not None else 0.0
+                yaw = _norm_angle((self._imu_yaw or 0.0) + msg.angular_velocity.z * dt)
+            self._imu_yaw = yaw
+            self._imu_t = now
+
+    def _odom_cb(self, msg):
+        now = time.monotonic()
+        p = msg.pose.pose.position
+        odom_yaw = _quat_to_yaw(msg.pose.pose.orientation)
+        with self._lock:
+            if self._prev_raw_odom is not None:
+                dx_o = p.x - self._prev_raw_odom[0]
+                dy_o = p.y - self._prev_raw_odom[1]
+                mid_odom_yaw = self._prev_raw_odom[2] + 0.5 * _norm_angle(
+                    odom_yaw - self._prev_raw_odom[2]
+                )
+                ds = dx_o * math.cos(mid_odom_yaw) + dy_o * math.sin(mid_odom_yaw)
+
+                curr_yaw = self._imu_yaw if self._imu_yaw is not None else odom_yaw
+                if self._origin_yaw is None:
+                    self._origin_yaw = curr_yaw
+                rel_yaw = _norm_angle(curr_yaw - self._origin_yaw)
+
+                self.x += ds * math.cos(rel_yaw)
+                self.y += ds * math.sin(rel_yaw)
+
+            self._prev_raw_odom = (p.x, p.y, odom_yaw)
+            self._odom = (p.x, p.y, odom_yaw, now)
 
     def get_odom(self, max_age=1.0):
-        odom = self._odom
+        with self._lock:
+            odom = self._odom
         if odom is None or (time.monotonic() - odom[3]) > max_age:
             return None
         return odom[:3]
 
     def get_yaw(self, max_age=1.0):
-        if self._imu_yaw is not None and self._imu_t is not None:
-            if (time.monotonic() - self._imu_t) <= max_age:
-                return self._imu_yaw
+        with self._lock:
+            imu_yaw = self._imu_yaw
+            imu_t = self._imu_t
+        if imu_yaw is not None and imu_t is not None:
+            if (time.monotonic() - imu_t) <= max_age:
+                return imu_yaw
         odom = self.get_odom(max_age)
         return odom[2] if odom is not None else None
+
+    def get_rel_yaw(self, max_age=1.0):
+        curr_yaw = self.get_yaw(max_age)
+        with self._lock:
+            origin_yaw = self._origin_yaw
+        if curr_yaw is None:
+            return None
+        if origin_yaw is None:
+            return 0.0
+        return _norm_angle(curr_yaw - origin_yaw)
+
+    def get_position(self):
+        with self._lock:
+            x, y = self.x, self.y
+        return (x, y, self.get_rel_yaw())
+
+    def reset_origin(self):
+        curr_yaw = self.get_yaw()
+        with self._lock:
+            self.x = 0.0
+            self.y = 0.0
+            self._origin_yaw = curr_yaw if curr_yaw is not None else 0.0
 
     def set_velocity(self, linear_x=0.0, angular_z=0.0):
         msg = Twist()
@@ -171,6 +226,18 @@ class LimoBase:
 
         return done
 
+    def turn_to_rel_yaw(self, target_rel_yaw, speed=0.5, tol_deg=1.0, stop_condition=None):
+        with self._lock:
+            origin_yaw = self._origin_yaw
+        if origin_yaw is None:
+            return False
+        return self.turn_to_yaw(
+            _norm_angle(origin_yaw + target_rel_yaw),
+            speed=speed,
+            tol_deg=tol_deg,
+            stop_condition=stop_condition,
+        )
+
     def turn(self, angle_deg, speed=0.5, stop_condition=None):
         if angle_deg == 0 or speed <= 0:
             return False
@@ -201,26 +268,31 @@ class LimoBase:
 
         return done
 
-    def drive(self, distance, speed=0.1, target_yaw=None, stop_condition=None):
-        if distance == 0 or speed <= 0:
+    def drive_to_point(self, target_x, target_y, speed=0.1, reverse=False, stop_condition=None):
+        """Drive along a straight global segment from current (x, y) to (target_x, target_y)."""
+        if speed <= 0:
             return False
 
-        direction = 1.0 if distance > 0 else -1.0
-        target = abs(distance)
         speed = min(abs(speed), self.max_linear)
+        direction = -1.0 if reverse else 1.0
+        start_x, start_y, _ = self.get_position()
 
-        prev_odom = self.get_odom()
-        start_yaw = self.get_yaw()
-        line_yaw = start_yaw if target_yaw is None else target_yaw
-        self.last_line_yaw = line_yaw
+        vx = target_x - start_x
+        vy = target_y - start_y
+        length = math.hypot(vx, vy)
+        if length < 1e-3:
+            return True
 
-        est = target / speed
-        timeout = (est * 1.5 + 1.0) if prev_odom is not None else est
+        ux = vx / length
+        uy = vy / length
+        line_heading = math.atan2(vy, vx)
+        self.last_line_yaw = line_heading
 
-        s = 0.0    # distance traveled along the virtual line
-        cte = 0.0  # perpendicular cross-track error (+ = left of line)
+        has_odom = self.get_odom() is not None
+        est = length / speed
+        timeout = (est * 1.6 + 1.5) if has_odom else est
+
         t0 = time.monotonic()
-        prev_t = t0
         rate = rospy.Rate(self.rate_hz)
         done = False
 
@@ -229,39 +301,16 @@ class LimoBase:
                 if stop_condition and stop_condition():
                     break
 
-                now = time.monotonic()
-                dt = now - prev_t
-                prev_t = now
-                elapsed = now - t0
+                elapsed = time.monotonic() - t0
+                x, y, rel_yaw = self.get_position()
 
-                curr_odom = self.get_odom()
-                if prev_odom is not None and curr_odom is not None:
-                    dx_o = curr_odom[0] - prev_odom[0]
-                    dy_o = curr_odom[1] - prev_odom[1]
-                    mid_yaw = prev_odom[2] + 0.5 * _norm_angle(curr_odom[2] - prev_odom[2])
-                    ds = dx_o * math.cos(mid_yaw) + dy_o * math.sin(mid_yaw)
-                    prev_odom = curr_odom
-                else:
-                    ds = direction * speed * dt
+                rx = x - start_x
+                ry = y - start_y
+                s = rx * ux + ry * uy
+                cte = -rx * uy + ry * ux
 
-                curr_yaw = self.get_yaw()
-                if line_yaw is not None and curr_yaw is not None:
-                    phi = _norm_angle(curr_yaw - line_yaw)
-                    s += ds * math.cos(phi)
-                    cte += ds * math.sin(phi)
-
-                    desired_phi = _clamp(
-                        -direction * math.atan(self.cte_kp * cte),
-                        self.max_approach_rad,
-                    )
-                    yaw_error = _norm_angle(phi - desired_phi)
-                    angular_z = _clamp(-self.heading_kp * yaw_error, self.max_heading_corr)
-                else:
-                    s += ds
-                    angular_z = 0.0
-
-                if prev_odom is not None:
-                    if direction * s >= target:
+                if self.get_odom() is not None:
+                    if s >= length:
                         done = True
                         break
                     if elapsed >= timeout:
@@ -270,6 +319,18 @@ class LimoBase:
                     done = True
                     break
 
+                if rel_yaw is not None:
+                    travel_yaw = _norm_angle(rel_yaw + math.pi) if reverse else rel_yaw
+                    phi = _norm_angle(travel_yaw - line_heading)
+                    desired_phi = _clamp(
+                        -math.atan(self.cte_kp * cte),
+                        self.max_approach_rad,
+                    )
+                    yaw_error = _norm_angle(phi - desired_phi)
+                    angular_z = _clamp(-self.heading_kp * yaw_error, self.max_heading_corr)
+                else:
+                    angular_z = 0.0
+
                 self.set_velocity(direction * speed, angular_z)
                 rate.sleep()
         finally:
@@ -277,32 +338,63 @@ class LimoBase:
 
         return done
 
-    def go_to(self, distance, angle_deg=0.0, speed=0.1, turn_speed=0.5, stop_condition=None):
-        """Treat current pose as (0, 0): pivot by angle_deg, then track that virtual line for distance (m)."""
-        start_yaw = self.get_yaw()
-        target_yaw = (
-            _norm_angle(start_yaw + math.radians(angle_deg))
-            if start_yaw is not None
-            else None
-        )
+    def go_to(self, distance, angle_deg=0.0, speed=0.1, turn_speed=0.5, reset_origin=True, stop_condition=None):
+        """Set current pose as (0, 0), pivot by angle_deg, and drive to (d cos θ, d sin θ)."""
+        if reset_origin:
+            self.reset_origin()
+
+        start_x, start_y, start_rel_yaw = self.get_position()
+        base_heading = start_rel_yaw if start_rel_yaw is not None else 0.0
+        target_heading = _norm_angle(base_heading + math.radians(angle_deg))
 
         if abs(angle_deg) > 0.5:
             ok = (
-                self.turn_to_yaw(target_yaw, speed=turn_speed, stop_condition=stop_condition)
-                if target_yaw is not None
+                self.turn_to_rel_yaw(target_heading, speed=turn_speed, stop_condition=stop_condition)
+                if start_rel_yaw is not None
                 else self.turn(angle_deg, speed=turn_speed, stop_condition=stop_condition)
             )
             if not ok:
                 return False
 
-        return self.drive(distance, speed=speed, target_yaw=target_yaw, stop_condition=stop_condition)
+        target_x = start_x + distance * math.cos(target_heading)
+        target_y = start_y + distance * math.sin(target_heading)
+        return self.drive_to_point(
+            target_x,
+            target_y,
+            speed=speed,
+            reverse=False,
+            stop_condition=stop_condition,
+        )
 
-    def drive_forward(self, distance, speed=0.1, target_yaw=None, stop_condition=None):
+    def return_to_origin(self, speed=0.1, turn_speed=0.5, align_origin_yaw=True, stop_condition=None):
+        """Reverse directly back to global (0, 0) and square up to the starting heading."""
+        ok = self.drive_to_point(
+            0.0,
+            0.0,
+            speed=speed,
+            reverse=True,
+            stop_condition=stop_condition,
+        )
+        if not ok:
+            return False
+        if align_origin_yaw:
+            self.turn_to_rel_yaw(0.0, speed=turn_speed, stop_condition=stop_condition)
+        return True
+
+    def drive_forward(self, distance, speed=0.1, stop_condition=None):
         if distance <= 0:
             return False
-        return self.drive(abs(distance), speed=speed, target_yaw=target_yaw, stop_condition=stop_condition)
+        x, y, rel_yaw = self.get_position()
+        heading = rel_yaw if rel_yaw is not None else 0.0
+        tx = x + abs(distance) * math.cos(heading)
+        ty = y + abs(distance) * math.sin(heading)
+        return self.drive_to_point(tx, ty, speed=speed, reverse=False, stop_condition=stop_condition)
 
-    def drive_backward(self, distance, speed=0.1, target_yaw=None, stop_condition=None):
+    def drive_backward(self, distance, speed=0.1, stop_condition=None):
         if distance == 0:
             return False
-        return self.drive(-abs(distance), speed=speed, target_yaw=target_yaw, stop_condition=stop_condition)
+        x, y, rel_yaw = self.get_position()
+        heading = rel_yaw if rel_yaw is not None else 0.0
+        tx = x - abs(distance) * math.cos(heading)
+        ty = y - abs(distance) * math.sin(heading)
+        return self.drive_to_point(tx, ty, speed=speed, reverse=True, stop_condition=stop_condition)

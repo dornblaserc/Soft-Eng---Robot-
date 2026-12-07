@@ -15,10 +15,10 @@ def grabLeft():
         #mc.set_gripper_value(0, 50) #0 = full close, 2nd ## = speed
         #mc.send_angles([0,0,0,0,0,0,], 50) #return to start (for this file)
         #time.sleep(5)
-        torque = mc.get_HTS_gripper_torque()
-        print("Current gripper torque:", torque)
+       
+       
         mc.set_HTS_gripper_torque(900)
-        print("Current gripper torque:", torque)
+        
         mc.set_gripper_value(100, 50) #100 = full open, 2nd ## = speed
         time.sleep(1)
 
